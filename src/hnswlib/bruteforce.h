@@ -16,6 +16,7 @@ class BruteforceSearch : public AlgorithmInterface<dist_t> {
 
     size_t data_size_;
     DISTFUNC <dist_t> fstdistfunc_;
+    DISTFUNC_BATCH4<dist_t> fstdistfunc_batch4_{nullptr};
     void *dist_func_param_;
     std::mutex index_lock;
 
@@ -47,6 +48,7 @@ class BruteforceSearch : public AlgorithmInterface<dist_t> {
         maxelements_ = maxElements;
         data_size_ = s->get_data_size();
         fstdistfunc_ = s->get_dist_func();
+        fstdistfunc_batch4_ = s->get_dist_func_batch4();
         dist_func_param_ = s->get_dist_func_param();
         size_per_element_ = data_size_ + sizeof(labeltype);
         data_ = (char *) malloc(maxElements * size_per_element_);
@@ -110,7 +112,34 @@ class BruteforceSearch : public AlgorithmInterface<dist_t> {
             }
         }
         dist_t lastdist = topResults.empty() ? std::numeric_limits<dist_t>::max() : topResults.top().first;
-        for (int i = k; i < cur_element_count; i++) {
+        size_t i = k;
+        if (fstdistfunc_batch4_) {
+            for (; i + 4 <= cur_element_count; i += 4) {
+                dist_t dists[4];
+                fstdistfunc_batch4_(query_data,
+                                    data_ + size_per_element_ * i,
+                                    data_ + size_per_element_ * (i + 1),
+                                    data_ + size_per_element_ * (i + 2),
+                                    data_ + size_per_element_ * (i + 3),
+                                    dist_func_param_, dists);
+                for (size_t b = 0; b < 4; b++) {
+                    dist_t dist = dists[b];
+                    if (dist <= lastdist) {
+                        labeltype label = *((labeltype *) (data_ + size_per_element_ * (i + b) + data_size_));
+                        if ((!isIdAllowed) || (*isIdAllowed)(label)) {
+                            topResults.push(std::pair<dist_t, labeltype>(dist, label));
+                        }
+                        if (topResults.size() > k)
+                            topResults.pop();
+
+                        if (!topResults.empty()) {
+                            lastdist = topResults.top().first;
+                        }
+                    }
+                }
+            }
+        }
+        for (; i < cur_element_count; i++) {
             dist_t dist = fstdistfunc_(query_data, data_ + size_per_element_ * i, dist_func_param_);
             if (dist <= lastdist) {
                 labeltype label = *((labeltype *) (data_ + size_per_element_ * i + data_size_));
@@ -153,6 +182,7 @@ class BruteforceSearch : public AlgorithmInterface<dist_t> {
 
         data_size_ = s->get_data_size();
         fstdistfunc_ = s->get_dist_func();
+        fstdistfunc_batch4_ = s->get_dist_func_batch4();
         dist_func_param_ = s->get_dist_func_param();
         size_per_element_ = data_size_ + sizeof(labeltype);
         data_ = (char *) malloc(maxelements_ * size_per_element_);

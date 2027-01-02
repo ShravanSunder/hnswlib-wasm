@@ -143,12 +143,17 @@ template<typename MTYPE>
 using DISTFUNC = MTYPE(*)(const void *, const void *, const void *);
 
 template<typename MTYPE>
+using DISTFUNC_BATCH4 = void(*)(const void *, const void *, const void *, const void *, const void *, const void *, MTYPE *);
+
+template<typename MTYPE>
 class SpaceInterface {
  public:
     // virtual void search(void *);
     virtual size_t get_data_size() = 0;
 
     virtual DISTFUNC<MTYPE> get_dist_func() = 0;
+
+    virtual DISTFUNC_BATCH4<MTYPE> get_dist_func_batch4() { return nullptr; }
 
     virtual void *get_dist_func_param() = 0;
 

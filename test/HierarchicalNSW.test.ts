@@ -743,4 +743,56 @@ describe('hnswlib.HierarchicalNSW', () => {
       expect(result.every((r) => r === 'red')).toBe(true);
     });
   });
+
+  describe('batched distance search across spaces and non-multiple-of-4 dimensions', () => {
+    for (const spaceName of ['l2', 'ip', 'cosine'] as const) {
+      it(`retrieves exact nearest neighbors for ${spaceName} at dim=17 with deletions and filter`, () => {
+        const dim = 17;
+        const n = 40;
+        const idx = new testHnswlibModule.HierarchicalNSW(spaceName, dim, '');
+        idx.initIndex(n, 16, 64, 100);
+        const vecs: number[][] = [];
+        for (let i = 0; i < n; i++) {
+          const v: number[] = [];
+          for (let d = 0; d < dim; d++) {
+            v.push(Math.fround(Math.cos(i * 0.9 + d * 0.43) + 0.1 * ((i + d) % 5)));
+          }
+          vecs.push(v);
+          idx.addPoint(v, i, false);
+        }
+        idx.setEfSearch(40);
+        for (const target of [0, 7, 14, 19, 27, 39]) {
+          const query = vecs[target];
+          const res = idx.searchKnn(query, 5, undefined);
+          if (spaceName === 'l2' || spaceName === 'cosine') {
+            expect(res.neighbors[0]).toBe(target);
+            expect(res.distances[0]).toBeCloseTo(0, 4);
+          } else {
+            let bestIdx = 0;
+            let bestDist = Infinity;
+            for (let i = 0; i < n; i++) {
+              let dot = 0;
+              for (let d = 0; d < dim; d++) dot += query[d] * vecs[i][d];
+              const dist = 1.0 - dot;
+              if (dist < bestDist) {
+                bestDist = dist;
+                bestIdx = i;
+              }
+            }
+            expect(res.neighbors[0]).toBe(bestIdx);
+            expect(res.distances[0]).toBeCloseTo(bestDist, 4);
+          }
+        }
+
+        const delTarget = 19;
+        idx.markDelete(delTarget);
+        const resAfterDelete = idx.searchKnn(vecs[delTarget], 5, undefined);
+        expect(resAfterDelete.neighbors).not.toContain(delTarget);
+
+        const evenFilter = (label: number) => label % 2 === 0;
+        const resFiltered = idx.searchKnn(vecs[delTarget], 5, evenFilter);
+        expect(resFiltered.neighbors.every((lbl) => lbl % 2 === 0)).toBe(true);
+      });
+    }
+  });
 });

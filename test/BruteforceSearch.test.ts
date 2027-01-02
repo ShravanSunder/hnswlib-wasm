@@ -294,5 +294,55 @@ describe('BruteforceSearch', () => {
         });
       });
     });
+
+    describe('when scanning batched and tail elements across spaces', () => {
+      for (const spaceName of ['l2', 'ip', 'cosine'] as const) {
+        it(`matches exact top-k for ${spaceName} with 17 items and 17 dimensions`, () => {
+          const dim = 17;
+          const n = 17;
+          const k = 4;
+          const bf = new hnswlib.BruteforceSearch(spaceName, dim);
+          bf.initIndex(n);
+          const vecs: number[][] = [];
+          for (let i = 0; i < n; i++) {
+            const v: number[] = [];
+            for (let d = 0; d < dim; d++) {
+              v.push(Math.fround(Math.sin(i * 1.7 + d * 0.31) + 0.05 * i));
+            }
+            vecs.push(v);
+            bf.addPoint(v, i);
+          }
+          const norm = (v: number[]) => {
+            const m = Math.sqrt(v.reduce((s, x) => s + x * x, 0));
+            return v.map((x) => x / m);
+          };
+          for (const target of [4, 5, 6, 7, 10, 11, 16]) {
+            const query = vecs[target].map((x, d) => Math.fround(x + (d === 16 ? 0.02 : 0.005)));
+            const qRef = spaceName === 'cosine' ? norm(query) : query;
+            const expected = vecs
+              .map((v, idx) => {
+                const vr = spaceName === 'cosine' ? norm(v) : v;
+                let dist = 0;
+                if (spaceName === 'l2') {
+                  for (let d = 0; d < dim; d++) dist += (qRef[d] - vr[d]) ** 2;
+                } else {
+                  let dot = 0;
+                  for (let d = 0; d < dim; d++) dot += qRef[d] * vr[d];
+                  dist = 1.0 - dot;
+                }
+                return { idx, dist };
+              })
+              .sort((a, b) => a.dist - b.dist)
+              .slice(0, k);
+
+            const res = bf.searchKnn(query, k, undefined);
+            expect(res.neighbors).toEqual(expected.map((e) => e.idx));
+            for (let i = 0; i < k; i++) {
+              expect(res.distances[i]).toBeCloseTo(expected[i].dist, 4);
+            }
+          }
+        });
+      }
+    });
   });
 });

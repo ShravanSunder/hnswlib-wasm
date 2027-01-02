@@ -64,5 +64,22 @@ describe('InnerProductSpace', () => {
       expect(space.distance([1, 2, 3], [3, 4, 5])).toBeCloseTo(-25.0, 6);
       expect(space.distance([0.1, 0.2, 0.3], [0.3, 0.4, 0.5])).toBeCloseTo(0.74, 6);
     });
+
+    it('matches exact one minus inner product across unrolled and tail dimensions', () => {
+      for (const dim of [1, 2, 3, 4, 5, 6, 7, 15, 16, 17, 65, 130]) {
+        const s = new hnswlib.InnerProductSpace(dim);
+        const a: number[] = [];
+        const b: number[] = [];
+        let dot = 0;
+        for (let i = 0; i < dim; i++) {
+          const av = Math.fround(((i * 5 + 1) % 17) * 0.125 - 1.0);
+          const bv = Math.fround(((i * 13 + 2) % 19) * 0.125 - 1.0);
+          a.push(av);
+          b.push(bv);
+          dot += av * bv;
+        }
+        expect(s.distance(a, b)).toBeCloseTo(1.0 - dot, 4);
+      }
+    });
   });
 });

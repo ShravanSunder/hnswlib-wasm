@@ -76,5 +76,24 @@ describe('L2Space', () => {
       //   8
       // );
     });
+
+    it('matches exact squared Euclidean distance across unrolled and tail dimensions', () => {
+      for (const dim of [1, 2, 3, 4, 5, 6, 7, 15, 16, 17, 65, 130]) {
+        const s = new hnswlib.L2Space(dim);
+        const a: number[] = [];
+        const b: number[] = [];
+        let ref = 0;
+        for (let i = 0; i < dim; i++) {
+          const av = Math.fround(((i * 7 + 3) % 19) * 0.25 - 2.0);
+          const bv = Math.fround(((i * 11 + 5) % 23) * 0.25 - 2.5);
+          a.push(av);
+          b.push(bv);
+          const d = av - bv;
+          ref += d * d;
+        }
+        expect(s.distance(a, b)).toBeCloseTo(ref, 4);
+        expect(s.distance(a, a)).toBe(0);
+      }
+    });
   });
 });
