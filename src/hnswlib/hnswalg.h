@@ -53,6 +53,7 @@ class HierarchicalNSW : public AlgorithmInterface<dist_t> {
     size_t data_size_{0};
 
     DISTFUNC<dist_t> fstdistfunc_;
+    DISTFUNC_BATCH4<dist_t> fstdistfunc_batch4_{nullptr};
     void *dist_func_param_{nullptr};
 
     mutable std::mutex label_lookup_lock;  // lock for label_lookup_
@@ -100,6 +101,7 @@ class HierarchicalNSW : public AlgorithmInterface<dist_t> {
         num_deleted_ = 0;
         data_size_ = s->get_data_size();
         fstdistfunc_ = s->get_dist_func();
+        fstdistfunc_batch4_ = s->get_dist_func_batch4();
         dist_func_param_ = s->get_dist_func_param();
         M_ = M;
         maxM_ = M_;
@@ -256,32 +258,79 @@ class HierarchicalNSW : public AlgorithmInterface<dist_t> {
             _mm_prefetch(getDataByInternalId(*(datal + 1)), _MM_HINT_T0);
 #endif
 
-            for (size_t j = 0; j < size; j++) {
-                tableint candidate_id = *(datal + j);
+            if (fstdistfunc_batch4_) {
+                tableint batch_ids[4];
+                size_t batch_len = 0;
+                for (size_t j = 0; j < size; j++) {
+                    tableint candidate_id = *(datal + j);
+                    if (visited_array[candidate_id] == visited_array_tag) continue;
+                    visited_array[candidate_id] = visited_array_tag;
+                    batch_ids[batch_len++] = candidate_id;
+                    if (batch_len == 4) {
+                        dist_t dists[4];
+                        fstdistfunc_batch4_(data_point,
+                                            getDataByInternalId(batch_ids[0]),
+                                            getDataByInternalId(batch_ids[1]),
+                                            getDataByInternalId(batch_ids[2]),
+                                            getDataByInternalId(batch_ids[3]),
+                                            dist_func_param_, dists);
+                        for (size_t b = 0; b < 4; b++) {
+                            tableint cid = batch_ids[b];
+                            dist_t dist1 = dists[b];
+                            if (top_candidates.size() < ef_construction_ || lowerBound > dist1) {
+                                candidateSet.emplace(-dist1, cid);
+                                if (!isMarkedDeleted(cid))
+                                    top_candidates.emplace(dist1, cid);
+                                if (top_candidates.size() > ef_construction_)
+                                    top_candidates.pop();
+                                if (!top_candidates.empty())
+                                    lowerBound = top_candidates.top().first;
+                            }
+                        }
+                        batch_len = 0;
+                    }
+                }
+                for (size_t b = 0; b < batch_len; b++) {
+                    tableint cid = batch_ids[b];
+                    dist_t dist1 = fstdistfunc_(data_point, getDataByInternalId(cid), dist_func_param_);
+                    if (top_candidates.size() < ef_construction_ || lowerBound > dist1) {
+                        candidateSet.emplace(-dist1, cid);
+                        if (!isMarkedDeleted(cid))
+                            top_candidates.emplace(dist1, cid);
+                        if (top_candidates.size() > ef_construction_)
+                            top_candidates.pop();
+                        if (!top_candidates.empty())
+                            lowerBound = top_candidates.top().first;
+                    }
+                }
+            } else {
+                for (size_t j = 0; j < size; j++) {
+                    tableint candidate_id = *(datal + j);
 //                    if (candidate_id == 0) continue;
 #ifdef USE_SSE
-                _mm_prefetch((char *) (visited_array + *(datal + j + 1)), _MM_HINT_T0);
-                _mm_prefetch(getDataByInternalId(*(datal + j + 1)), _MM_HINT_T0);
+                    _mm_prefetch((char *) (visited_array + *(datal + j + 1)), _MM_HINT_T0);
+                    _mm_prefetch(getDataByInternalId(*(datal + j + 1)), _MM_HINT_T0);
 #endif
-                if (visited_array[candidate_id] == visited_array_tag) continue;
-                visited_array[candidate_id] = visited_array_tag;
-                char *currObj1 = (getDataByInternalId(candidate_id));
+                    if (visited_array[candidate_id] == visited_array_tag) continue;
+                    visited_array[candidate_id] = visited_array_tag;
+                    char *currObj1 = (getDataByInternalId(candidate_id));
 
-                dist_t dist1 = fstdistfunc_(data_point, currObj1, dist_func_param_);
-                if (top_candidates.size() < ef_construction_ || lowerBound > dist1) {
-                    candidateSet.emplace(-dist1, candidate_id);
+                    dist_t dist1 = fstdistfunc_(data_point, currObj1, dist_func_param_);
+                    if (top_candidates.size() < ef_construction_ || lowerBound > dist1) {
+                        candidateSet.emplace(-dist1, candidate_id);
 #ifdef USE_SSE
-                    _mm_prefetch(getDataByInternalId(candidateSet.top().second), _MM_HINT_T0);
+                        _mm_prefetch(getDataByInternalId(candidateSet.top().second), _MM_HINT_T0);
 #endif
 
-                    if (!isMarkedDeleted(candidate_id))
-                        top_candidates.emplace(dist1, candidate_id);
+                        if (!isMarkedDeleted(candidate_id))
+                            top_candidates.emplace(dist1, candidate_id);
 
-                    if (top_candidates.size() > ef_construction_)
-                        top_candidates.pop();
+                        if (top_candidates.size() > ef_construction_)
+                            top_candidates.pop();
 
-                    if (!top_candidates.empty())
-                        lowerBound = top_candidates.top().first;
+                        if (!top_candidates.empty())
+                            lowerBound = top_candidates.top().first;
+                    }
                 }
             }
         }
@@ -339,36 +388,85 @@ class HierarchicalNSW : public AlgorithmInterface<dist_t> {
             _mm_prefetch((char *) (data + 2), _MM_HINT_T0);
 #endif
 
-            for (size_t j = 1; j <= size; j++) {
-                int candidate_id = *(data + j);
-//                    if (candidate_id == 0) continue;
-#ifdef USE_SSE
-                _mm_prefetch((char *) (visited_array + *(data + j + 1)), _MM_HINT_T0);
-                _mm_prefetch(data_level0_memory_ + (*(data + j + 1)) * size_data_per_element_ + offsetData_,
-                                _MM_HINT_T0);  ////////////
-#endif
-                if (!(visited_array[candidate_id] == visited_array_tag)) {
+            if (fstdistfunc_batch4_) {
+                tableint batch_ids[4];
+                size_t batch_len = 0;
+                for (size_t j = 1; j <= size; j++) {
+                    int candidate_id = *(data + j);
+                    if (visited_array[candidate_id] == visited_array_tag) continue;
                     visited_array[candidate_id] = visited_array_tag;
-
-                    char *currObj1 = (getDataByInternalId(candidate_id));
-                    dist_t dist = fstdistfunc_(data_point, currObj1, dist_func_param_);
-
+                    batch_ids[batch_len++] = static_cast<tableint>(candidate_id);
+                    if (batch_len == 4) {
+                        dist_t dists[4];
+                        fstdistfunc_batch4_(data_point,
+                                            getDataByInternalId(batch_ids[0]),
+                                            getDataByInternalId(batch_ids[1]),
+                                            getDataByInternalId(batch_ids[2]),
+                                            getDataByInternalId(batch_ids[3]),
+                                            dist_func_param_, dists);
+                        for (size_t b = 0; b < 4; b++) {
+                            tableint cid = batch_ids[b];
+                            dist_t dist = dists[b];
+                            if (top_candidates.size() < ef || lowerBound > dist) {
+                                candidate_set.emplace(-dist, cid);
+                                if ((!has_deletions || !isMarkedDeleted(cid)) &&
+                                    ((!isIdAllowed) || (*isIdAllowed)(getExternalLabel(cid))))
+                                    top_candidates.emplace(dist, cid);
+                                if (top_candidates.size() > ef)
+                                    top_candidates.pop();
+                                if (!top_candidates.empty())
+                                    lowerBound = top_candidates.top().first;
+                            }
+                        }
+                        batch_len = 0;
+                    }
+                }
+                for (size_t b = 0; b < batch_len; b++) {
+                    tableint cid = batch_ids[b];
+                    dist_t dist = fstdistfunc_(data_point, getDataByInternalId(cid), dist_func_param_);
                     if (top_candidates.size() < ef || lowerBound > dist) {
-                        candidate_set.emplace(-dist, candidate_id);
-#ifdef USE_SSE
-                        _mm_prefetch(data_level0_memory_ + candidate_set.top().second * size_data_per_element_ +
-                                        offsetLevel0_,  ///////////
-                                        _MM_HINT_T0);  ////////////////////////
-#endif
-
-                        if ((!has_deletions || !isMarkedDeleted(candidate_id)) && ((!isIdAllowed) || (*isIdAllowed)(getExternalLabel(candidate_id))))
-                            top_candidates.emplace(dist, candidate_id);
-
+                        candidate_set.emplace(-dist, cid);
+                        if ((!has_deletions || !isMarkedDeleted(cid)) &&
+                            ((!isIdAllowed) || (*isIdAllowed)(getExternalLabel(cid))))
+                            top_candidates.emplace(dist, cid);
                         if (top_candidates.size() > ef)
                             top_candidates.pop();
-
                         if (!top_candidates.empty())
                             lowerBound = top_candidates.top().first;
+                    }
+                }
+            } else {
+                for (size_t j = 1; j <= size; j++) {
+                    int candidate_id = *(data + j);
+//                    if (candidate_id == 0) continue;
+#ifdef USE_SSE
+                    _mm_prefetch((char *) (visited_array + *(data + j + 1)), _MM_HINT_T0);
+                    _mm_prefetch(data_level0_memory_ + (*(data + j + 1)) * size_data_per_element_ + offsetData_,
+                                    _MM_HINT_T0);  ////////////
+#endif
+                    if (!(visited_array[candidate_id] == visited_array_tag)) {
+                        visited_array[candidate_id] = visited_array_tag;
+
+                        char *currObj1 = (getDataByInternalId(candidate_id));
+                        dist_t dist = fstdistfunc_(data_point, currObj1, dist_func_param_);
+
+                        if (top_candidates.size() < ef || lowerBound > dist) {
+                            candidate_set.emplace(-dist, candidate_id);
+#ifdef USE_SSE
+                            _mm_prefetch(data_level0_memory_ + candidate_set.top().second * size_data_per_element_ +
+                                            offsetLevel0_,  ///////////
+                                            _MM_HINT_T0);  ////////////////////////
+#endif
+
+                            if ((!has_deletions || !isMarkedDeleted(candidate_id)) && ((!isIdAllowed) || (*isIdAllowed)(getExternalLabel(candidate_id))))
+                                top_candidates.emplace(dist, candidate_id);
+
+                            if (top_candidates.size() > ef)
+                                top_candidates.pop();
+
+                            if (!top_candidates.empty())
+                                lowerBound = top_candidates.top().first;
+                        }
                     }
                 }
             }
@@ -660,6 +758,7 @@ class HierarchicalNSW : public AlgorithmInterface<dist_t> {
 
         data_size_ = s->get_data_size();
         fstdistfunc_ = s->get_dist_func();
+        fstdistfunc_batch4_ = s->get_dist_func_batch4();
         dist_func_param_ = s->get_dist_func_param();
 
         auto pos = input.tellg();

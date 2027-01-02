@@ -19,6 +19,60 @@ L2Sqr(const void *pVect1v, const void *pVect2v, const void *qty_ptr) {
     return (res);
 }
 
+static float
+L2Sqr4x(const void *pVect1v, const void *pVect2v, const void *qty_ptr) {
+    const float *pVect1 = (const float *) pVect1v;
+    const float *pVect2 = (const float *) pVect2v;
+    size_t qty = *((const size_t *) qty_ptr);
+
+    float s0 = 0.0f, s1 = 0.0f, s2 = 0.0f, s3 = 0.0f;
+    size_t i = 0;
+    for (; i + 4 <= qty; i += 4) {
+        float t0 = pVect1[i] - pVect2[i];
+        float t1 = pVect1[i + 1] - pVect2[i + 1];
+        float t2 = pVect1[i + 2] - pVect2[i + 2];
+        float t3 = pVect1[i + 3] - pVect2[i + 3];
+        s0 += t0 * t0;
+        s1 += t1 * t1;
+        s2 += t2 * t2;
+        s3 += t3 * t3;
+    }
+    float res = (s0 + s1) + (s2 + s3);
+    for (; i < qty; i++) {
+        float t = pVect1[i] - pVect2[i];
+        res += t * t;
+    }
+    return (res);
+}
+
+static void
+L2SqrBatch4(const void *pQueryv, const void *pVect0v, const void *pVect1v,
+            const void *pVect2v, const void *pVect3v, const void *qty_ptr, float *out) {
+    const float *pQuery = (const float *) pQueryv;
+    const float *p0 = (const float *) pVect0v;
+    const float *p1 = (const float *) pVect1v;
+    const float *p2 = (const float *) pVect2v;
+    const float *p3 = (const float *) pVect3v;
+    size_t qty = *((const size_t *) qty_ptr);
+
+    float s0 = 0.0f, s1 = 0.0f, s2 = 0.0f, s3 = 0.0f;
+    for (size_t i = 0; i < qty; i++) {
+        float q = pQuery[i];
+        float t0 = q - p0[i];
+        float t1 = q - p1[i];
+        float t2 = q - p2[i];
+        float t3 = q - p3[i];
+        s0 += t0 * t0;
+        s1 += t1 * t1;
+        s2 += t2 * t2;
+        s3 += t3 * t3;
+    }
+    out[0] = s0;
+    out[1] = s1;
+    out[2] = s2;
+    out[3] = s3;
+}
+
 #if defined(USE_AVX512)
 
 // Favor using AVX512 if available.
@@ -207,12 +261,14 @@ L2SqrSIMD4ExtResiduals(const void *pVect1v, const void *pVect2v, const void *qty
 
 class L2Space : public SpaceInterface<float> {
     DISTFUNC<float> fstdistfunc_;
+    DISTFUNC_BATCH4<float> fstdistfunc_batch4_;
     size_t data_size_;
     size_t dim_;
 
  public:
     L2Space(size_t dim) {
-        fstdistfunc_ = L2Sqr;
+        fstdistfunc_ = (dim >= 16) ? L2Sqr4x : L2Sqr;
+        fstdistfunc_batch4_ = nullptr;
 #if defined(USE_SSE) || defined(USE_AVX) || defined(USE_AVX512)
     #if defined(USE_AVX512)
         if (AVX512Capable())
@@ -232,6 +288,8 @@ class L2Space : public SpaceInterface<float> {
             fstdistfunc_ = L2SqrSIMD16ExtResiduals;
         else if (dim > 4)
             fstdistfunc_ = L2SqrSIMD4ExtResiduals;
+#else
+        fstdistfunc_batch4_ = L2SqrBatch4;
 #endif
         dim_ = dim;
         data_size_ = dim * sizeof(float);
@@ -243,6 +301,10 @@ class L2Space : public SpaceInterface<float> {
 
     DISTFUNC<float> get_dist_func() {
         return fstdistfunc_;
+    }
+
+    DISTFUNC_BATCH4<float> get_dist_func_batch4() {
+        return fstdistfunc_batch4_;
     }
 
     void *get_dist_func_param() {
